@@ -188,7 +188,7 @@ void free(void *ptr) {
 }
 
 void *realloc(void *ptr, size_t size) {
-
+  // ptr是空的就直接給他一塊記憶體空間
   if(!ptr) {
     return malloc(size);
   }
