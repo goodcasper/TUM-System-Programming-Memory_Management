@@ -208,7 +208,7 @@ void *realloc(void *ptr, size_t size) {
     return NULL;
   }
   memcpy(new_block, ptr, old_block_size); // ptr的old_block_size大小的內容複製到new_block中、
-  free(ptr);
+  free(ptr); // 把原本的free掉
   return new_block;
 }
 
