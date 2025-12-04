@@ -7,12 +7,6 @@
 #include <stdio.h>
 #include <unistd.h>
 
-static void dbg(const char *msg) {
-    write(2, msg, strlen(msg));  // 簡單粗暴
-}
-
-
-
 
 
 #define ALIGN8(x) (((x) + 7) & ~7)
