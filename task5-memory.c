@@ -22,7 +22,7 @@ typedef struct block_header {
 } block_header;
 
 #define BLOCK_SIZE ALIGN8(sizeof(block_header))
-
+#define CHUNK_SIZE (64 * 1024)
 // 每個 thread 自己有一份 g_head
 static __thread block_header *g_head = NULL;
 
@@ -35,34 +35,45 @@ static pthread_mutex_t sbrk_lock = PTHREAD_MUTEX_INITIALIZER;
  * extend_heap_size:
  */
 
-void *extend_heap_size(size_t size) {
-  void *current_base = sbrk(0); // 目前還不知道用途
-  pthread_mutex_lock(&sbrk_lock);
-  void *extended = sbrk(size + BLOCK_SIZE); // 把heap往後延伸size的大小 單位是byte 會回傳原本heap的program break 也就是回傳新增區域的記憶體位址起點 讓我們可以直接用新的block
-  pthread_mutex_unlock(&sbrk_lock);
-  // 如果entened == (void *)-1 就終止程式
-  if (extended == (void *)-1) {
-        return NULL; // 讓 malloc 去處理失敗情況
-    } 
+static block_header *extend_heap_size(size_t size) {
+    // size = 想要的 payload 大小（已經在 malloc 裡對齊過）
 
-  block_header *block = (block_header *)extended;
-  block->size = size;
-  block->free = 0;
-  block->next = NULL;
-  block->prev = NULL;
+    // 我們實際向 OS 要的總大小 = header + payload
+    size_t total = size + BLOCK_SIZE;
 
-  if(!g_head) {
-    g_head = block;
-  } else {
-    block_header *cur = g_head;
-    while(cur->next) {
-      cur = cur->next;
+    // 至少要一個 CHUNK_SIZE 這麼大，避免一直叫 sbrk
+    if (total < CHUNK_SIZE) {
+        total = CHUNK_SIZE;
     }
-    cur->next = block;
-    block->prev = cur;
-  }
 
-  return block;
+    pthread_mutex_lock(&sbrk_lock);
+    void *extended = sbrk(total);
+    pthread_mutex_unlock(&sbrk_lock);
+
+    if (extended == (void *)-1) {
+        return NULL;
+    }
+
+    // 整塊記憶體從 extended 開始
+    block_header *block = (block_header *)extended;
+    block->size = total - BLOCK_SIZE;   // 整塊 payload 大小
+    block->free = 1;                    // 先當成 free block
+    block->next = NULL;
+    block->prev = NULL;
+
+    // 插到「這個 thread」自己的 free list（g_head）尾巴
+    if (!g_head) {
+        g_head = block;
+    } else {
+        block_header *cur = g_head;
+        while (cur->next) {
+            cur = cur->next;
+        }
+        cur->next = block;
+        block->prev = cur;
+    }
+
+    return block;   // 回傳這個新的 free block
 }
 
 
@@ -97,48 +108,39 @@ void split_block(block_header *block, size_t wanted_size) {
 }
 
 void *malloc(size_t size) {
-  // dbg("enter malloc\n");
-  if (size == 0)
-      return NULL;
-
-  // dbg("after size==0 check\n");
-
-    // pthread_mutex_lock(&global_lock);
-    // dbg("after lock\n");
+    if (size == 0)
+        return NULL;
 
     size = ALIGN8(size);
-    // dbg("after align\n");
 
+    // 先在這個 thread 的 free list 裡找
     block_header *block = find_free_block(size);
-    // dbg("after find_free\n");
 
-  if (block) {
-      // Step 3: 如果過大 → split
-      if (block->size >= size + BLOCK_SIZE + 8) {
-          split_block(block, size);
-      }
+    // 如果找不到，就向 OS 要一塊大的 chunk 掛進 free list，再找一次
+    if (!block) {
+        block = extend_heap_size(size);
+        if (!block) {
+            return NULL;
+        }
+        // 這時 extend_heap_size 已經把一個大的 free block 掛進 g_head 裡
+        // 直接用那個 block 就可以了，也可以再呼叫 find_free_block(size) 重新找
+        block = find_free_block(size);
+        if (!block) {
+            // 理論上不會發生，保險一下
+            return NULL;
+        }
+    }
 
-      block->free = 0;
-      // pthread_mutex_unlock(&global_lock);
-      return (void *)(block + 1);
-  }
+    // 這時 block 一定是 free block，且 block->size >= size
+    if (block->size >= size + BLOCK_SIZE + 8) {
+        // 太大 → 切成 [wanted block][新 free block]
+        split_block(block, size);
+    }
 
-  // Step 4: 沒找到 → sbrk 拿新空間
-  
-  // dbg("before extend_heap\n");
-  block = extend_heap_size(size);
-  // dbg("after extend_heap\n");
-  if (!block) {
-      // pthread_mutex_unlock(&global_lock);
-      return NULL;
-  }
-
-  block->free = 0;
-  block->size = size;
-
-  // pthread_mutex_unlock(&global_lock);
-  return (void *)(block + 1); // user拿到的是payload的位址
+    block->free = 0;
+    return (void *)(block + 1);  // 回傳 payload
 }
+
 
 
 void *calloc(size_t nitems, size_t nsize) {
