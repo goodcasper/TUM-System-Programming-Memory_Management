@@ -11,9 +11,6 @@
 
 #define ALIGN8(x) (((x) + 7) & ~7)
 
-
-
-
 typedef struct block_header {
     size_t size;               // payload size
     int free;                  // 1 = free, 0 = used
